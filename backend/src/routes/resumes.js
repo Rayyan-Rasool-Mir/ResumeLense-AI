@@ -11,8 +11,13 @@ const {uploadPdf} = require("../middleware/upload");
 const Resume = require("../models/Resume");
 const ResumeVersion = require("../models/ResumeVersion");
 
+const {analyzeResume} = require("../services/geminiService");
+const {analyzeLimiter} = require("../middleware/rateLimit");
+const Analysis = require("../models/Analysis");
+
 const {extractText} = require("../services/pdfService");
 const {parseResume: parseStructured} = require("../services/structuredParser");
+const { id } = require('zod/v4/locales');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -110,8 +115,75 @@ router.delete(
     asyncHandler(async (req, res) => {
         const resume = await loadOwnedResume(req);
         await ResumeVersion.deleteMany({resumeId: resume._id});
+        await Analysis.deleteMany({resumeId: resume._id});
         await resume.deleteOne();
         res.json({ok: true});
+    })
+);
+
+const analyzeBody = z.object({
+    versionId: objectIdSchema.optional(),
+    targetRole: z.string().trim().max(120).optional(),
+});
+
+router.post(
+    "/:id/analyze",
+    analyzeLimiter,
+    validate(idParam, "params"),
+    validate(analyzeBody, "body"),
+    asyncHandler(async (req, res) => {
+        const resume = await loadOwnedResume(req);
+        const versionId = req.body.versionId || resume.currentVersionId;
+
+        if(!versionId){
+            throw ApiError.badRequest("No version to analyze");
+        }
+        const version = await loadVersion(resume._id, versionId);
+
+        const {analysis, model, promptTokens, responseTokens} = await analyzeResume({rawText: version.rawText, targetRole: req.body.targetRole});
+
+        const saved = await Analysis.create({
+            userId: req.user._id,
+            resumeId: resume._id,
+            versionId: version._id,
+            atsScore: analysis.atsScore,
+            scoreBreakdown: analysis.scoreBreakdown,
+            issues: analysis.issues,
+            strengths: analysis.strengths,
+            bulletRewrites: analysis.bulletRewrites,
+            keywordsPresent: analysis.keywordsPresent,
+            keywordsMissing: analysis.keywordsMissing,
+            summary: analysis.summary,
+            model,
+            promptTokens,
+            responseTokens,
+        });
+
+        version.latestAnalysisId = saved._id;
+        await version.save();
+        
+        res.status(201).json({analysis: saved});
+    })
+);
+
+router.get(
+    "/:id/analyses",
+    validate(idParam, "params"),
+    asyncHandler(async (req, res) => {
+        const resume = await loadOwnedResume(req);
+        const analyses = await Analysis.find({resumeId: resume._id}).sort({createdAt: -1}).lean();
+        res.json(analyses);
+    })
+);
+
+router.get(
+    "/:id/versions/:versionId/analyses",
+    validate(z.object({id: objectIdSchema, versionId: objectIdSchema}), "params"),
+    asyncHandler(async (req, res) => {
+        const resume = await loadOwnedResume(req);
+        const version = await loadVersion(resume._id, req.params.versionId);
+        const analysis = await Analysis.findOne({resumeId: resume._id, versionId: version._id}).sort({createdAt: -1}).lean();
+        res.json({analysis: analysis || null});
     })
 );
 

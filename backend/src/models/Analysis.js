@@ -2,7 +2,7 @@ const mongoose = require("mongoose");
 
 const issueSchema = new mongoose.Schema({
     title: { type: String, required: true },
-    severity: { type: String, enum: ["low", "medium", "high"], default: medium },
+    severity: { type: String, enum: ["low", "medium", "high"], default: "medium" },
     explaination: String,
     fix: String,
     },
